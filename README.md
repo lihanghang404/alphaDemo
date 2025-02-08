@@ -15,7 +15,7 @@ tasks:
 
 #language:
 ##语言代码列表 https://help.aliyun.com/document_detail/215387.html?spm=a2c4g.11186623.0.0.9f8d7467kni6Aa
-#- cn 
+#- cn
 
 #metrics:
 ##如 CIDEr、Blue、ROUGE 等
@@ -28,11 +28,24 @@ tasks:
 #tools:
 ##如 vllm、fastchat、llamacpp、AdaSeq 等
 #- vllm
+- ocr-recognition
+language:
+  - zh
+tags:
+  - ocr
+  - dbnet
+  - paddleocr
+  - rapidocr
 ---
-### 当前模型的贡献者未提供更加详细的模型介绍。模型文件和权重，可浏览“模型文件”页面获取。
-#### 您可以通过如下git clone命令，或者ModelScope SDK来下载模型
 
-SDK下载
+### RapidOCR模型托管仓库
+
+本仓库用来托管[RapidOCR](https://github.com/RapidAI/RapidOCR)项目中个各个模型文件。
+
+大家可以根据自己需要单独下载使用。
+
+
+#### SDK下载
 ```bash
 #安装ModelScope
 pip install modelscope

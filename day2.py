@@ -8,7 +8,7 @@ with open(expanduser('brain_credentials.txt')) as f:
     credentials = json.load(f)
 
 # Extract username and password
-username, password = credentials  # 例如 ['email@example.com', 'yourpassword']
+username, password = credentials
 
 # Create a session object
 sess = requests.Session()
@@ -62,10 +62,10 @@ def get_datafields(
     return datafields_df
 
 # 定义搜索范围参数
-searchScope = {'region': 'USA', 'delay': '1', 'universe': 'TOP500', 'instrumentType': 'EQUITY'}
+searchScope = {'region': 'USA', 'delay': '1', 'universe': 'TOP3000', 'instrumentType': 'EQUITY'}
 
 # 获取fundamental6数据集
-fundamental6 = get_datafields(s=sess, searchScope=searchScope, dataset_id='news12')
+fundamental6 = get_datafields(s=sess, searchScope=searchScope, dataset_id='analyst4', search='rd')
 
 # 筛选MATRIX类型的数据并查看头部信息
 fundamental6 = fundamental6[fundamental6['type']=='MATRIX']
@@ -77,106 +77,92 @@ datafields_list_fundamental6 = fundamental6['id'].values
 # 显示ID列表
 print(datafields_list_fundamental6)
 
-# Alpha模拟代码
 import concurrent.futures
-from time import sleep
 import threading
 from queue import Queue
+from time import sleep
 
-# 创建一个空列表用于存储alpha数据
+# 存放所有要跑的alpha表达式
+alpha_tasks = Queue()
 alpha_list = []
-
-# 创建一个队列来跟踪正在进行的请求
-active_requests = Queue(maxsize=3)  # 最多同时处理3个请求
-
-# 创建一个锁用于打印
 print_lock = threading.Lock()
 
-# 定义处理单个alpha模拟的函数
-def process_alpha(datafield):
+# Step 1: 构建表达式阶段（一次性）
+for datafield in datafields_list_fundamental6:
+    alpha_expression = f'group_rank(sign({datafield} - ts_delay({datafield}, 1)) * sqrt(abs({datafield} - ts_delay({datafield}, 1))) / (adv20 + 0.001),subindustry)'
     with print_lock:
-        print("正在构建Alpha表达式与setting对象")
-        alpha_expression = f'ts_backfill(vec_avg({datafield}),504)'
-        print(f"处理Alpha表达式: {alpha_expression}")
-    
-    simulation_data = {
-        'type': 'REGULAR',
-        'settings': {
-            'instrumentType': 'EQUITY',
-            'region': 'USA',
-            'universe': 'TOP3000',
-            'delay': 1,
-            'decay': 0,
-            'neutralization': 'INDUSTRY',
-            'truncation': 0.08,
-            'pasteurization': 'ON',
-            'unitHandling': 'VERIFY',
-            'nanHandling': 'ON',
-            'language': 'FASTEXPR',
-            'visualization': False,
-        },
-        'regular': alpha_expression
-    }
-    
-    # 获取一个槽位（如果已经有3个请求在进行中，这里会阻塞）
-    active_requests.put(1)
-    
-    try:
-        # 发送请求到远程服务器
+        print(f"构建完成: {alpha_expression}")
+    alpha_tasks.put((datafield, alpha_expression))
+
+
+# Step 2: 执行阶段（最多3个worker并行跑请求）
+def run_simulation():
+    while not alpha_tasks.empty():
+        try:
+            datafield, alpha_expression = alpha_tasks.get_nowait()
+        except:
+            break
+
+        simulation_data = {
+            'type': 'REGULAR',
+            'settings': {
+                'instrumentType': 'EQUITY',
+                'region': 'USA',
+                'universe': 'TOP3000',
+                'delay': 1,
+                'decay': 0,
+                'neutralization': 'INDUSTRY',
+                'truncation': 0.08,
+                'pasteurization': 'ON',
+                'unitHandling': 'VERIFY',
+                'nanHandling': 'ON',
+                'language': 'FASTEXPR',
+                'visualization': False,
+            },
+            'regular': alpha_expression
+        }
+
+        # 发送请求
         with print_lock:
-            print(f"正在发送Alpha表达式: {alpha_expression}到服务器")
-        
-        sim_resp = sess.post(
-            'https://api.worldquantbrain.com/simulations',
-            json=simulation_data
-        )
-        
-        # 获取进度URL
-        sim_progress_url = sim_resp.headers['Location']
-        with print_lock:
-            print(f"进度URL: {sim_progress_url}")
-        
-        # 等待模拟完成
+            print(f"[{datafield}] 发送Alpha到服务器...")
+        sim_resp = sess.post('https://api.worldquantbrain.com/simulations', json=simulation_data)
+        print(sim_resp.headers['Location'])
+        if "Location" not in sim_resp.headers:
+            with print_lock:
+                print(f"[{datafield}] 请求失败: {sim_resp.text}")
+            continue
+
+        sim_progress_url = sim_resp.headers["Location"]
+
+        # 轮询进度
         while True:
             sim_progress_resp = sess.get(sim_progress_url)
             retry_after_sec = float(sim_progress_resp.headers.get("Retry-After", 0))
 
-            # 检查响应是不是 JSON
             if "application/json" in sim_progress_resp.headers.get("Content-Type", ""):
                 resp_data = sim_progress_resp.json()
             else:
                 resp_data = {"raw_text": sim_progress_resp.text}
 
-            print(resp_data)  # 打印调试
+            with print_lock:
+                print(f"[{datafield}] progress={resp_data.get('progress', '?')}")
 
-            if retry_after_sec == 0:  # simulation done!
+            if retry_after_sec == 0:  # done
                 break
             sleep(retry_after_sec)
 
-        # 最后结果检查
         if isinstance(resp_data, dict) and "alpha" in resp_data:
-            alpha_id = resp_data["alpha"]
-            print("Alpha ID:", alpha_id)
+            with print_lock:
+                print(f"[{datafield}] 完成! Alpha ID: {resp_data['alpha']}")
+            alpha_list.append(simulation_data)
         else:
-            print("Simulation failed or not finished, response:", resp_data)
-        return simulation_data
-    finally:
-        # 释放槽位
-        active_requests.get()
+            with print_lock:
+                print(f"[{datafield}] Simulation未完成: {resp_data}")
 
-# 使用线程池执行并发请求
-with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-    # 提交所有任务
-    future_to_datafield = {executor.submit(process_alpha, datafield): datafield for datafield in datafields_list_fundamental6}
-    
-    # 收集结果
-    for future in concurrent.futures.as_completed(future_to_datafield):
-        datafield = future_to_datafield[future]
-        try:
-            simulation_data = future.result()
-            if simulation_data:
-                alpha_list.append(simulation_data)
-        except Exception as exc:
-            print(f'{datafield} 生成了异常: {exc}')
+
+# Step 3: 启动3个worker并行执行
+with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    futures = [executor.submit(run_simulation) for _ in range(3)]
+    concurrent.futures.wait(futures)
 
 print(f"总共模拟了 {len(alpha_list)} 个Alpha表达式")
